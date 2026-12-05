@@ -4,31 +4,73 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "7,27,47 * * * *" # every 20 min, offset off the hour. Make sure to skip already-forecasted questions!
+    - cron: "13,33,53 * * * *" # offset fallback checks, guarded against duplicate runs.
+
+permissions:
+  actions: read
+  contents: read
 
 # Add concurrency group to prevent parallel runs
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-
 # Daily job to run the simple forecast bot
 jobs:
   forecast_job:
     runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
-    steps: # sets up the steps to run in order
+    steps:
+      - name: Skip duplicate run if another fallback run is redundant
+        id: schedule_guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_URL: ${{ github.api_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "schedule" || "$SCHEDULE" != "13,33,53 * * * *" ]]; then
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+            echo "Not a fallback schedule; continuing normally."
+            exit 0
+          fi
+          cutoff=$(date -u -d '20 minutes ago' +%s)
+          runs=$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${API_URL}/repos/${REPOSITORY}/actions/workflows/run_bot_on_tournament.yaml/runs?per_page=100")
+          recent=$(jq --arg run_id "$RUN_ID" --argjson cutoff "$cutoff" '
+            [.workflow_runs[]
+             | select((.id | tostring) != $run_id)
+             | select((.created_at | fromdateiso8601) >= $cutoff)] | length
+          ' <<< "$runs")
+          if (( recent > 0 )); then
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            echo "Recent run found; skipping duplicate fallback forecast."
+          else
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+            echo "No recent competing run; continuing."
+          fi
       # setup repository with all necessary dependencies - keep as is
       - name: Check out repository
+        if: steps.schedule_guard.outputs.proceed == 'true'
         uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: steps.schedule_guard.outputs.proceed == 'true'
         with:
           python-version: "3.11"
       - name: Install uv
+        if: steps.schedule_guard.outputs.proceed == 'true'
         uses: astral-sh/setup-uv@v10.3.0
         with:
           version: "0.13.1"
       - name: Install dependencies
+        if: steps.schedule_guard.outputs.proceed == 'true'
         run: uv sync --locked
       - name: Run bot
+        if: steps.schedule_guard.outputs.proceed == 'true'
         run: |
           uv run python main.py
         env:

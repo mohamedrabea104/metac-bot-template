@@ -18,7 +18,6 @@ from bot_helpers import (
 silence_noisy_dependencies()
 
 from forecasting_tools import (
-    AskNewsSearcher,
     BinaryQuestion,
     ForecastBot,
     GeneralLlm,
@@ -92,7 +91,7 @@ class FallTemplateBot2026(ForecastBot):
                 allowed_tries=2,
             ),
             "summarizer": "openai/gpt-4o-mini",
-            "researcher": "asknews/news-summaries",
+            "researcher": "no_research",
             "parser": "openai/gpt-4o-mini",
         },
     )
@@ -101,8 +100,6 @@ class FallTemplateBot2026(ForecastBot):
     Then you can access the model in custom functions like this:
     ```python
     research_strategy = self.get_llm("researcher", "model_name")
-    if research_strategy == "asknews/news-summaries":
-        ...
     # OR
     summarizer = await self.get_llm("summarizer", "llm").invoke(prompt)
     # OR
@@ -127,10 +124,8 @@ class FallTemplateBot2026(ForecastBot):
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
     _structure_output_validation_samples = 1  # free-tier: halve structured-call volume
 
-    # Groq free plan enforces 8K tokens/min per model. AskNews research makes
-    # forecast prompts ~7K tokens; a 110s start-to-start spacing guarantees the
-    # previous call's tokens have fully expired from the rolling 1-min window
-    # (65s was not enough once prompts grew: 429 at 2229+7204).
+    # Groq free plan enforces 8K tokens/min per model. A 110s start-to-start
+    # spacing gives headroom for model calls under the rolling 1-min window.
     # 2026-11-20 fix: the bot forecasts questions via asyncio.gather, so
     # multiple tasks call _pace_groq concurrently. Without a lock both read a
     # stale _last_groq_call_at, sleep in parallel and fire ~1s apart, so the
@@ -213,15 +208,6 @@ class FallTemplateBot2026(ForecastBot):
             if isinstance(researcher, GeneralLlm):
                 await self._pace_groq()
                 research = await researcher.invoke(prompt)
-            elif (
-                researcher == "asknews/news-summaries"
-                or researcher == "asknews/deep-research/low-depth"
-                or researcher == "asknews/deep-research/medium-depth"
-                or researcher == "asknews/deep-research/high-depth"
-            ):
-                research = await AskNewsSearcher().call_preconfigured_version(
-                    researcher, prompt
-                )
             elif researcher.startswith("smart-searcher"):
                 model_name = researcher.removeprefix("smart-searcher/")
                 searcher = SmartSearcher(
@@ -247,9 +233,6 @@ class FallTemplateBot2026(ForecastBot):
     def _get_research_prompt(
         question: MetaculusQuestion, researcher: str | GeneralLlm
     ) -> str:
-        if GeneralLlm.to_model_name(researcher) == "asknews/news-summaries":
-            return question.question_text
-
         prompt = clean_indents(
             f"""
             You are an assistant to a superforecaster.
@@ -800,11 +783,8 @@ if __name__ == "__main__":
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
         # FREE-ONLY config: Groq free plan ($0, no card). default:
-        # gpt-oss-120b, paced >=65s apart via _pace_groq (8K TPM per model);
-        # parser+summarizer: gpt-oss-20b. Research: AskNews news-summaries
-        # (free for registered FutureEval bot makers; ASKNEWS_CLIENT_ID +
-        # ASKNEWS_SECRET or ASKNEWS_API_KEY env). Research no longer
-        # consumes Groq calls, freeing ~half the daily Groq capacity.
+        # gpt-oss-120b; parser+summarizer: gpt-oss-20b. Research is disabled
+        # to prevent external research API calls and wallet usage.
         # Limits verified 2026-11-20 on console.groq.com/settings/limits:
         # 30 RPM, 1K RPD, 8K TPM, 200K TPD per model. No paid fallback.
         llms={
@@ -814,7 +794,7 @@ if __name__ == "__main__":
                 timeout=120,
                 allowed_tries=3,
             ),
-            "researcher": "asknews/news-summaries",
+            "researcher": "no_research",
             "summarizer": "groq/openai/gpt-oss-20b",
             "parser": "groq/openai/gpt-oss-20b",
         },
@@ -870,4 +850,4 @@ if __name__ == "__main__":
         forecast_reports,
         will_publish=publish_to_metaculus,
         tournament_url=TOURNAMENT_URLS.get(run_mode),
-    )
+        )

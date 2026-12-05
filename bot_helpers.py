@@ -57,7 +57,7 @@ def silence_noisy_dependencies() -> None:
 
 def check_environment(strict: bool = True) -> None:
     """
-    Verify METACULUS_TOKEN and at least one LLM key are set. On failure with
+    Verify METACULUS_TOKEN and the pinned Groq key are set. On failure with
     strict=True, exits the process with a non-zero status.
     """
     problems: list[str] = []
@@ -68,17 +68,83 @@ def check_environment(strict: bool = True) -> None:
             "Get one at https://www.metaculus.com/futureeval/participate/"
         )
 
-    has_llm_key = any(
-        _is_real_env(k)
-        for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+    if not _is_real_env("GROQ_API_KEY"):
+        problems.append("GROQ_API_KEY is missing or still a placeholder.")
+
+    if problems:
+        print("❌  Setup problems:")
+        for p in problems:
+Runtime helpers for the template bot: environment validation, startup/result
+banners, and suppression of noisy upstream warnings.
+
+Kept separate from main.py so that file can focus on the bot's forecasting
+logic. main_with_no_framework.py keeps its own inline copies on purpose --
+it's meant to be a single-file reference implementation.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import warnings
+from typing import Any, Sequence
+
+
+# Placeholder values shipped in .env.template. If a real env var still equals
+# one of these the user forgot to replace it; we'd rather fail loudly here than
+# inside the SDK three layers down.
+_PLACEHOLDER_ENV_VALUES = {
+    "1234567890",
+    "REPLACE_ME",
+    "your-token-here",
+    "your-api-key-here",
+}
+
+
+def _is_real_env(name: str) -> bool:
+    val = os.getenv(name)
+    return bool(val and val.strip() and val.strip() not in _PLACEHOLDER_ENV_VALUES)
+
+
+def silence_noisy_dependencies() -> None:
+    """
+    Quiet warnings from transitive deps that fire on import and confuse new
+    users. Must be called *before* importing forecasting_tools.
+    """
+    warnings.filterwarnings(
+        "ignore", message=r".*does not support cost tracking.*"
     )
-    if not has_llm_key:
+    logging.getLogger("forecasting_tools.ai_models.model_tracker").setLevel(
+        logging.ERROR
+    )
+    # Streamlit installs its own logger hierarchy; suppress via its own API.
+    try:
+        from streamlit.logger import set_log_level
+
+        set_log_level("error")
+    except ImportError:
+        pass
+    # LiteLLM is verbose at INFO; its WARNING level is enough for us.
+    litellm_logger = logging.getLogger("LiteLLM")
+    litellm_logger.setLevel(logging.WARNING)
+    litellm_logger.propagate = False
+
+
+def check_environment(strict: bool = True) -> None:
+    """
+    Verify METACULUS_TOKEN and the pinned Groq key are set. On failure with
+    strict=True, exits the process with a non-zero status.
+    """
+    problems: list[str] = []
+
+    if not _is_real_env("METACULUS_TOKEN"):
         problems.append(
-            "No LLM key set. Set OPENROUTER_API_KEY, OPENAI_API_KEY or "
-            "ANTHROPIC_API_KEY (free OpenRouter credits: "
-            "https://forms.gle/aQdYMq9Pisrf1v7d8). The Metaculus LLM proxy that "
-            "the bot used to fall back to is no longer available."
+            "METACULUS_TOKEN is missing or still a placeholder. "
+            "Get one at https://www.metaculus.com/futureeval/participate/"
         )
+
+    if not _is_real_env("GROQ_API_KEY"):
+        problems.append("GROQ_API_KEY is missing or still a placeholder.")
 
     if problems:
         print("❌  Setup problems:")
